@@ -31,7 +31,7 @@ nav button[aria-pressed=true],.go{background:var(--blue);border-color:var(--blue
 <h1>Rack Finder</h1>
 <div id="login"><input id="pin" type="password" placeholder="Staff PIN"><button class="go" id="go">Open</button></div>
 <div id="app" hidden>
-<nav><button data-v="find" aria-pressed="true">Find item</button><button data-v="save" aria-pressed="false">Set location</button><button data-v="bulk" aria-pressed="false">Add list</button><button data-v="racks" aria-pressed="false">Racks</button></nav>
+<nav><button data-v="find" aria-pressed="true">Find item</button><button data-v="save" aria-pressed="false">Set location</button><button data-v="bulk" aria-pressed="false">Add list</button><button data-v="basket" aria-pressed="false">Baskets</button><button data-v="racks" aria-pressed="false">Racks</button></nav>
 
 <button class="go" id="camBtn">Scan with camera</button>
 <div id="reader"></div>
@@ -51,6 +51,13 @@ nav button[aria-pressed=true],.go{background:var(--blue);border-color:var(--blue
 <div id="warn" role="alert"></div>
 </section>
 
+<section id="basket" hidden>
+<p class="note">1. Choose Basket or Carton with the letter written on it. 2. Scan each pack, or type its name.</p>
+<select id="bk" style="width:100%;padding:11px;margin-bottom:10px;font:inherit"><option value="">Choose basket or carton</option></select>
+<input id="bq" type="number" value="1" min="1" placeholder="Quantity">
+<input id="bi" placeholder="Scan pack or type name, then Enter" autocomplete="off">
+<div id="pick"></div><div id="blist"></div>
+</section>
 <section id="bulk" hidden>
 <p class="note">Copy three columns from your sheet and paste here: item code, item name, location.</p>
 <textarea id="list" rows="8"></textarea>
@@ -182,6 +189,42 @@ $('importBtn').onclick=async()=>{
   catch(e){say(`Stopped after ${n} of ${rows.length}. Try the rest again.`)}
   $('importBtn').disabled=false;
 };
+let rows=[],codes={};
+async function loadB(){const d=await api({action:'baskets'});rows=d.rows;codes=d.codes;showB()}
+const bkName=()=>$('bk').value.trim().toUpperCase();
+function showB(){
+  const b=bkName(), list=rows.filter(r=>r[0]===b&&r[3]>0);
+  $('blist').replaceChildren(el('p','name',b?b+': '+list.reduce((n,r)=>n+r[3],0)+' packs':''),...list.map(r=>{
+    const d=el('div','plate',''), m=el('button','go','Remove 1');
+    m.onclick=()=>addB(r[1],-1);
+    d.append(el('div','name',r[2]),el('div','loc',String(r[3])),m);return d}));
+}
+async function addB(code,qty,barcode){
+  const basket=bkName(), name=CAT[code][0];$('pick').replaceChildren();say('Saving…');
+  try{
+    const r=await api({action:'add',basket,code,name,qty,barcode});
+    if(barcode)codes[barcode]=code;
+    const x=rows.find(v=>v[0]===basket&&v[1]===code);if(x)x[3]=r.qty;else rows.push([basket,code,name,r.qty]);
+    showB();say(name+': '+r.qty+' in '+basket);
+  }catch(e){say('NOT SAVED '+name+': '+e.message)}
+}
+function item(){
+  const t=$('bi').value.trim(), c=t.toUpperCase();$('bi').value='';if(!t)return;
+  if(!bkName()){say('Choose the basket letter first.');return}
+  const q=Math.max(1,Math.floor(+$('bq').value)||1), known=CAT[c]?c:codes[t];
+  if(known&&CAT[known]){$('bq').value=1;addB(known,q);return}
+  const barcode=/^\d{8,}/.test(t)?t:'';
+  const search=el('input','',''), out=el('div','','');
+  const run=v=>{const w=v.toLowerCase().split(/\s+/).filter(Boolean);
+    out.replaceChildren(...(w.length?Object.entries(CAT).filter(([k,[n]])=>w.every(s=>n.toLowerCase().includes(s))).slice(0,15):[]).map(([k,[n]])=>{
+      const b=el('button','go',n);b.onclick=()=>{$('bq').value=1;addB(k,q,barcode)};return b}))};
+  search.placeholder='Type medicine name';search.value=barcode?'':t;search.oninput=()=>run(search.value);
+  $('pick').replaceChildren(el('p','note',barcode?'New barcode. Choose its medicine once.':'Choose the medicine:'),search,out);
+  run(search.value);
+}
+$('bi').onkeydown=e=>{if(e.key==='Enter')item()};
+for(const k of ['Basket','Carton'])for(const l of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')$('bk').add(new Option(k+' '+l,k.toUpperCase()+' '+l));
+$('bk').onchange=showB;
 $('go').onclick=login;$('pin').onkeydown=e=>{if(e.key==='Enter')login()};
 $('printBtn').onclick=()=>print();
 $('findBtn').onclick=find; $('saveBtn').onclick=save;
@@ -221,7 +264,12 @@ $('camBtn').onclick=async()=>{
     cam=new Html5Qrcode('reader',{experimentalFeatures:{useBarCodeDetectorIfSupported:true}});$('camBtn').textContent='Stop camera';
     await cam.start({facingMode:'environment'},{fps:25,qrbox:{width:260,height:140}},t=>{
       t=t.trim();
-      if($('warn').firstChild)return;
+      if($('warn').firstChild||$('pick').firstChild)return;
+      if(!$('basket').hidden){
+        const again=t===last&&Date.now()-lastAt<1500;last=t;lastAt=Date.now();if(again)return;
+        if(navigator.vibrate)navigator.vibrate(80);
+        if(!/^bkt_/i.test(t)){$('bi').value=t;item()}
+        return}
       if($('save').hidden){$('q').value=t;stop();find();return}
       if(t===last&&Date.now()-lastAt<3000){lastAt=Date.now();return}
       last=t;lastAt=Date.now();
@@ -235,6 +283,7 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-pressed',x===b));
   document.querySelectorAll('section').forEach(s=>s.hidden=s.id!==b.dataset.v);
   $('camBtn').hidden=b.dataset.v==='bulk'||b.dataset.v==='racks';
+  if(b.dataset.v==='basket')loadB().catch(e=>say(e.message));
   if(b.dataset.v==='racks'){renderRacks();sync().then(renderRacks).catch(e=>say(e.message))}
 });
 </script>
